@@ -1,5 +1,13 @@
 name: Send Douyin Messages
 
+# Cloud-hosted workflow. Runs on GitHub's own Linux runners, so it does NOT
+# depend on the user's PC being on. The old self-hosted version is preserved
+# as send-selfhosted.yml.disabled for rollback.
+#
+# NOTE: GitHub-hosted runners use overseas IPs. Douyin may present extra
+# risk-control / captcha for such IPs; if that happens, use the Docker-on-a-
+# China-VPS option (docs/docker.md) instead. See the report for details.
+
 on:
   workflow_dispatch:
     inputs:
@@ -8,8 +16,9 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: "0 20 * * *"
-      timezone: "Asia/Shanghai"
+    # GitHub schedules are always interpreted as UTC.
+    # 12:00 UTC = 20:00 Asia/Shanghai (the original intended daily time).
+    - cron: "0 12 * * *"
 
 concurrency:
   group: douyin-daily-sender
@@ -17,49 +26,49 @@ concurrency:
 
 jobs:
   send:
-    # Self-hosted Windows runner (中国 IP) to avoid Douyin risk-control that
-    # blocks GitHub-hosted US runners. Dependencies are pre-installed in
-    # O:\douyin-venv (Python 3.12 + playwright + chromium via npmmirror).
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
     env:
       DOUYIN_COOKIE: ${{ secrets.DOUYIN_COOKIE }}
       DOUYIN_CONFIG: ${{ secrets.DOUYIN_CONFIG }}
+      TZ: Asia/Shanghai
+      HEADLESS: "true"
+      EVENT_NAME: ${{ github.event_name }}
+      DRY_RUN: ${{ inputs.dry_run }}
       DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
       DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
       WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
       WEBHOOK_HEADERS: ${{ secrets.WEBHOOK_HEADERS }}
       WEBHOOK_TEMPLATE: ${{ secrets.WEBHOOK_TEMPLATE }}
-      HEADLESS: "true"
-      EVENT_NAME: ${{ github.event_name }}
-      DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - uses: actions/checkout@v4
-      - name: Write config and Run
-        # NOTE: on Windows runners `shell: bash` resolves to C:\WINDOWS\system32\bash.EXE
-        # (WSL bash). Without WSL2 installed that aborts with HCS_E_HYPERV_NOT_INSTALLED.
-        # Use the built-in Windows PowerShell 5.1 instead. Keep this script ASCII-only:
-        # PS 5.1 decodes BOM-less scripts as ANSI, so non-ASCII would be mangled.
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $utf8 = New-Object System.Text.UTF8Encoding($false)
-          [System.IO.File]::WriteAllText((Join-Path $PWD 'config.json'), $env:DOUYIN_CONFIG, $utf8)
-          Write-Host "config.json written, bytes=$((Get-Item 'config.json').Length)"
 
-          $py = 'O:\douyin-venv\Scripts\python.exe'
-          if ($env:EVENT_NAME -eq 'workflow_dispatch' -and $env:DRY_RUN -eq 'true') {
-            Write-Host '=== mode: dry-run ==='
-            & $py run.py --dry-run
-          } else {
-            Write-Host '=== mode: real send ==='
-            & $py run.py
-          }
-          $code = $LASTEXITCODE
-          Write-Host "python exit code = $code"
-          exit $code
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies (pip + Playwright Chromium)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Write config and run
+        run: |
+          printf '%s' "$DOUYIN_CONFIG" > config.json
+          echo "config.json bytes: $(wc -c < config.json)"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DRY_RUN" = "true" ]; then
+            echo "=== mode: dry-run ==="
+            python run.py --dry-run
+          else
+            echo "=== mode: real send ==="
+            python run.py
+          fi
+
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@v4

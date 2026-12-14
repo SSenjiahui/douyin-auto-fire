@@ -1,0 +1,71 @@
+name: Send Douyin Messages (SELF-HOSTED / BACKUP)
+
+# BACKUP of the original self-hosted workflow, kept for rollback.
+# This version depends on the user's PC (O:\actions-runner + O:\douyin-venv).
+# It was disabled because the goal is a cloud-only, PC-independent scheduler.
+# To restore: rename this file to send.yml and replace the current send.yml.
+#
+# Original failure cause observed 2026-12-06..14:
+#   - runner not online when PC was off -> runs stuck in pending/cancelled
+#   - login_marker=false -> DOUYIN_COOKIE secret expired
+#   - SearchBoxNotReadyError -> consequence of expired cookie
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only verify login and friends without sending
+        type: boolean
+        default: false
+  schedule:
+    - cron: "0 20 * * *"
+      timezone: "Asia/Shanghai"
+
+concurrency:
+  group: douyin-daily-sender
+  cancel-in-progress: false
+
+jobs:
+  send:
+    runs-on: self-hosted
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      DOUYIN_COOKIE: ${{ secrets.DOUYIN_COOKIE }}
+      DOUYIN_CONFIG: ${{ secrets.DOUYIN_CONFIG }}
+      DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
+      DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
+      WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+      WEBHOOK_HEADERS: ${{ secrets.WEBHOOK_HEADERS }}
+      WEBHOOK_TEMPLATE: ${{ secrets.WEBHOOK_TEMPLATE }}
+      HEADLESS: "true"
+      EVENT_NAME: ${{ github.event_name }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write config and Run
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText((Join-Path $PWD 'config.json'), $env:DOUYIN_CONFIG, $utf8)
+          Write-Host "config.json written, bytes=$((Get-Item 'config.json').Length)"
+          $py = 'O:\douyin-venv\Scripts\python.exe'
+          if ($env:EVENT_NAME -eq 'workflow_dispatch' -and $env:DRY_RUN -eq 'true') {
+            Write-Host '=== mode: dry-run ==='
+            & $py run.py --dry-run
+          } else {
+            Write-Host '=== mode: real send ==='
+            & $py run.py
+          }
+          $code = $LASTEXITCODE
+          Write-Host "python exit code = $code"
+          exit $code
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: douyin-failure-${{ github.run_id }}
+          path: artifacts/
+          retention-days: 3
