@@ -228,7 +228,10 @@ async def run(dry_run: bool = False, env_file: str | None = None) -> int:
 
     if fatal_error is not None:
         raise fatal_error
-    return 1 if failed else 0
+    # 容错：只要至少有一个好友成功续火花，就视为本次运行成功。
+    # 个别好友改名/搜不到/被删除属于可恢复的部分失败，不应让每日任务红叉。
+    # 真失败（登录失效 AuthenticationError、严重错误）仍由上面的 fatal_error 抛出。
+    return 0 if succeeded > 0 else 1
 
 
 def main() -> int:
