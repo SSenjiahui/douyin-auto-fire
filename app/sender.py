@@ -28,6 +28,41 @@ SEND_BUTTONS = (
     '[role="button"][aria-label*="发送"]',
 )
 
+# Residual confirmation modals Douyin pops after clicking the red retry marker
+# on an outgoing bubble (e.g. "重发该消息" / "Resend this message"). If left
+# open, the modal overlay intercepts every subsequent click, causing a cascade
+# of 30s timeouts on all following targets. We dismiss it via "取消" so the
+# already-delivered message is NOT resent (avoids duplicate messages).
+RESEND_DIALOG_TEXTS = ("重发该消息", "重新发送该消息", "Resend this message")
+
+
+async def dismiss_residual_dialogs(page: Page) -> bool:
+    """Close any residual Douyin confirmation modal that would block clicks.
+
+    Targets the '重发该消息' dialog specifically and clicks '取消' (never
+    '重发') because the original message has already been delivered. Also
+    handles modal-like dialogs via Escape as a fallback. Returns True when a
+    dialog was actually dismissed.
+    """
+    dismissed = False
+    for text in RESEND_DIALOG_TEXTS:
+        try:
+            dialog = page.locator('[role="dialog"]').filter(has_text=text).first
+            if not await dialog.count() or not await dialog.is_visible():
+                # Some builds render the modal without an explicit role=dialog.
+                dialog = page.get_by_text(text, exact=True).first
+            if not await dialog.count() or not await dialog.is_visible():
+                continue
+            cancel = dialog.get_by_role("button", name="取消")
+            if await cancel.count() and await cancel.first.is_visible():
+                await cancel.first.click(timeout=3_000)
+            else:
+                await page.keyboard.press("Escape")
+            dismissed = True
+        except Exception:
+            continue
+    return dismissed
+
 
 async def _trigger_send(page: Page) -> None:
     button = None
@@ -162,13 +197,15 @@ async def send_text(chat: DouyinChat, content: str) -> None:
     try:
         await _confirm_outgoing_message(page, before, label="文字", expected_text=content)
     except PageOperationError as exc:
-        # Transient risk-control failure ("可以重试"): click the in-bubble
-        # retry control and re-confirm, mirroring the sticker retry path. The
-        # bubble already exists (same anchor/content), so confirm its terminal
-        # state directly instead of waiting for a "new" bubble that never comes.
+        # The bubble + expected text were already confirmed present before the
+        # terminal-state check raised "页面提示可以重试". On Douyin this retry
+        # marker is frequently attached to a DELIVERED bubble (Run 49423272487:
+        # text + fire emoji visible). Clicking it opens a "重发该消息" confirm;
+        # we cancel that confirm (never resend) and treat the message as sent.
+        # Do NOT re-run _await_send_terminal_state here: the retry marker can
+        # persist after cancel and would raise the same false failure again.
         if "页面提示可以重试" in str(exc) and await _click_retry_on_latest_failed_message(page):
-            latest = page.locator(LATEST_OUTGOING_MESSAGE).first
-            await _await_send_terminal_state(page, latest, "文字")
+            await dismiss_residual_dialogs(page)
             return
         raise
 
@@ -321,13 +358,27 @@ async def _confirm_sticker_sent(
 
 
 async def _click_retry_on_latest_failed_message(page: Page) -> bool:
-    """Click the red retry control on the latest outgoing bubble, if visible."""
+    """Resolve the red retry control on the latest outgoing bubble.
+
+    The red 'retry' marker Douyin leaves on a *delivered* bubble is a known
+    false-failure signal (Run 49423272487: the text bubble with the fire emoji
+    was visibly delivered, yet a retry marker mounted). Clicking it opens a
+    "重发该消息" confirmation. We do NOT want to resend a delivered message, so
+    after clicking we dismiss that confirmation via "取消" (Escape fallback).
+
+    Returns True when a retry control was found and its confirmation dismissed,
+    so the caller can treat the already-delivered message as terminal success.
+    """
     latest = page.locator(LATEST_OUTGOING_MESSAGE).first
     for selector in SEND_RETRY_MARKERS:
         marker = latest.locator(selector).first
         try:
             if await marker.count() and await marker.is_visible():
                 await marker.click(force=True)
+                # Clicking the retry marker pops a "重发该消息" confirm dialog.
+                # Cancel it: the message is already delivered; resending would
+                # duplicate it. dismiss_residual_dialogs clicks "取消", never "重发".
+                await dismiss_residual_dialogs(page)
                 return True
         except Exception:
             continue

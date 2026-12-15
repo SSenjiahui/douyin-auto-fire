@@ -22,7 +22,7 @@ from app.models import Settings, TargetResult
 from app.notifier import send_dingtalk_notification, send_webhook_notification
 from app.privacy import RedactingFormatter, build_target_aliases, redact_text, target_alias
 from app.progress import create_single_run_progress
-from app.sender import send_message
+from app.sender import dismiss_residual_dialogs, send_message
 
 
 LOGGER = logging.getLogger("douyin_sender")
@@ -95,6 +95,11 @@ async def run(dry_run: bool = False, env_file: str | None = None) -> int:
 
                     try:
                         LOGGER.info("处理好友: %s", alias)
+
+                        # 兜底：清掉上一个好友可能残留的确认弹框（如"重发该消息"），
+                        # 否则模态层会拦截后续所有点击，造成连锁超时。
+                        if await dismiss_residual_dialogs(page):
+                            LOGGER.info("已关闭残留对话框，避免遮挡点击")
 
                         # 使用智能重试策略打开目标
                         await _open_target_with_retry(chat, target.name, task.target_open_retries)
