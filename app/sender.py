@@ -329,7 +329,14 @@ async def _click_and_confirm_sticker(page: Page, item, before: tuple[str, str], 
     await item.click(force=True)
     try:
         await _confirm_sticker_sent(page, before, name, resource_key)
-    except PageOperationError:
+    except PageOperationError as exc:
+        # Same false-failure as text (Run 49452858473): the sticker bubble is
+        # visibly delivered (screenshot: flying-kiss emoji) but a stale red
+        # retry marker mounts. Click it, cancel the "重发该消息" confirm (never
+        # resend) and treat the delivered sticker as success.
+        if "页面提示可以重试" in str(exc) and await _click_retry_on_latest_failed_message(page):
+            await dismiss_residual_dialogs(page)
+            return
         if await _publish_ready(page):
             await _trigger_send(page)
             await _confirm_sticker_sent(page, before, name, resource_key)

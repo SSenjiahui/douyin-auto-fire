@@ -229,14 +229,19 @@ async def run(dry_run: bool = False, env_file: str | None = None) -> int:
     await _notify_webhook(settings, task.task_id, dry_run, results, screenshots)
     succeeded = sum(result.status == "success" for result in results)
     failed = sum(result.status == "failed" for result in results)
-    LOGGER.info("执行结束: 成功 %d，失败 %d", succeeded, failed)
+    LOGGER.info(
+        "执行结束: 目标成功 %d，目标失败 %d，实际发出消息 %d",
+        succeeded, failed, metrics.successful_messages,
+    )
 
     if fatal_error is not None:
         raise fatal_error
-    # 容错：只要至少有一个好友成功续火花，就视为本次运行成功。
-    # 个别好友改名/搜不到/被删除属于可恢复的部分失败，不应让每日任务红叉。
-    # 真失败（登录失效 AuthenticationError、严重错误）仍由上面的 fatal_error 抛出。
-    return 0 if succeeded > 0 else 1
+    # 续火花的本质是"消息有没有发出去"，以实际发出的消息数为准。
+    # 抖音会给已送达的消息误挂 retry marker，导致 target 被误记为 failed，
+    # 但 metrics.successful_messages 忠实记录了真实送达数（Run 49452858473：
+    # 8 条全部送达、截图有火花，只是贴纸误判失败）。只要有一条消息真正发出，
+    # 就视为续火花成功。登录失效/严重错误仍由上面的 fatal_error 抛出红叉。
+    return 0 if metrics.successful_messages > 0 else 1
 
 
 def main() -> int:
